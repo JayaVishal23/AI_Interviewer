@@ -8,6 +8,7 @@ import toast, { Toaster } from "react-hot-toast";
 import Recordaudio from "./components/Recordaudio";
 import Protectroute from "./components/Protectroute";
 import MyInterviews from "./components/MyInterviews";
+import Analytics from "./components/Analytics";
 
 const App = () => {
   return (
@@ -36,6 +37,14 @@ const App = () => {
           element={
             <Protectroute>
               <MyInterviews />
+            </Protectroute>
+          }
+        ></Route>
+        <Route
+          path="/analytics"
+          element={
+            <Protectroute>
+              <Analytics />
             </Protectroute>
           }
         ></Route>

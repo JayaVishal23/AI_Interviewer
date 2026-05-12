@@ -21,16 +21,19 @@ const upload = multer({ storage });
 const interviewChats = new Map();
 let chat = null;
 
-async function send(input, chat) {
+async function streamReply(input, chat, res) {
   if (!chat) {
-    throw new Error(
-      "Chat session not initialized. Please start the interview first."
-    );
+    throw new Error("Chat session not initialized. Please start the interview first.");
   }
-  const response1 = await chat.sendMessage({
-    message: input,
-  });
-  return response1.text;
+  const stream = chat.sendMessageStream({ message: input });
+  let fullText = "";
+  for await (const chunk of stream) {
+    if (chunk.text) {
+      fullText += chunk.text;
+      res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+    }
+  }
+  return fullText;
 }
 
 router.post(
@@ -119,36 +122,34 @@ router.post(
   ]),
   async (req, res) => {
     try {
-      let { transcript, interviewId, feedback } = req.body;
-      let audioResult = "please give me feedback please";
-      const audio = req.files?.audio?.[0];
-      const video = req.files?.video?.[0];
-      // console.log(transcript);
-      // console.log(feedback);
+      const { transcript, interviewId } = req.body;
       const chat = interviewChats.get(interviewId);
       if (!chat) {
         return res.status(400).json({ message: "Interview not started yet." });
       }
 
-      // if (audio?.buffer && feedback != "false") {
-      //   audioResult = await analyzeAudio(audio.buffer);
-      //   transcript = audioResult + transcript;
-      // }
-      const reply = await send(transcript, chat);
-      // console.log(reply);
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders();
+
+      const fullReply = await streamReply(transcript, chat, res);
 
       await Interview.findByIdAndUpdate(interviewId, {
         $push: {
           conversation: [
             { role: "user", message: transcript },
-            { role: "model", message: reply },
+            { role: "model", message: fullReply },
           ],
         },
       });
 
-      res.status(201).json({ message: reply });
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
     } catch (err) {
       console.log(err);
+      res.write(`data: ${JSON.stringify({ error: true })}\n\n`);
+      res.end();
     }
   }
 );
@@ -272,6 +273,32 @@ router.get("/getInterviews", verifyToken, async (req, res) => {
     res.json(interviewSummaries);
   } catch (err) {
     console.log(err);
+  }
+});
+
+router.get("/analytics", verifyToken, async (req, res) => {
+  try {
+    const user = await User.findOne({ username: req.user.username }).populate("interviews");
+    if (!user) return res.status(404).json({ message: "User not found." });
+
+    const data = user.interviews
+      .filter((iv) => iv.feedback && iv.feedback.length > 0)
+      .map((iv) => {
+        const techMatch = iv.feedback.match(/Technical Skills Evaluation[^0-9]*(\d+)\s*\/\s*10/i);
+        const commMatch = iv.feedback.match(/Communication[^:]*Evaluation[^0-9]*(\d+)\s*\/\s*10/i);
+        return {
+          date: moment(iv.createdAt).format("MMM DD"),
+          Jtitle: iv.Jtitle,
+          technicalScore: techMatch ? parseInt(techMatch[1]) : null,
+          communicationScore: commMatch ? parseInt(commMatch[1]) : null,
+        };
+      })
+      .filter((d) => d.technicalScore !== null || d.communicationScore !== null);
+
+    res.json(data);
+  } catch (err) {
+    console.log(err);
+    res.status(500).json({ message: "Failed to fetch analytics." });
   }
 });
 
